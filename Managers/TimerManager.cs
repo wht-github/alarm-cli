@@ -5,8 +5,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Spectre.Console;
 using Spectre.Console.Rendering;
-using Windows.Data.Xml.Dom;
-using Windows.UI.Notifications;
 using AlarmRs.Models;
 
 namespace AlarmRs.Managers;
@@ -42,7 +40,7 @@ public class TimerManager
                     timer.State = TimerState.Completed;
                 }
 
-                ShowWindowsNotification("Timer Finished!", $"Timer '{timer.Description}' has completed!");
+                Console.WriteLine($"Timer '{timer.Description}' has completed!");
 
                 if (OperatingSystem.IsWindows())
                 {
@@ -396,18 +394,4 @@ public class TimerManager
         return new IRenderable[] { id, state, remainingCell, desc };
     }
 
-    private void ShowWindowsNotification(string title, string message)
-    {
-        try
-        {
-            var toastXml = ToastNotificationManager.GetTemplateContent(ToastTemplateType.ToastText02);
-            var stringElements = toastXml.GetElementsByTagName("text");
-            stringElements[0].AppendChild(toastXml.CreateTextNode(title));
-            stringElements[1].AppendChild(toastXml.CreateTextNode(message));
-            var toast = new ToastNotification(toastXml);
-            var notifier = ToastNotificationManager.CreateToastNotifier("AlarmRs Timer");
-            notifier.Show(toast);
-        }
-        catch { }
-    }
 }

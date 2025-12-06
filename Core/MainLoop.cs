@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
 using System.Threading.Tasks;
 using Spectre.Console;
 using Spectre.Console.Rendering;
@@ -15,10 +14,8 @@ public class MainLoop
 {
     private readonly ClockDisplay _clockDisplay;
     private readonly TimerManager _timerManager;
-    private CancellationTokenSource? _renderCts;
     private bool _shouldExit = false;
-    private string? _lastFrameSignature;
-    private static readonly int HelpSectionHeight = 1;
+    private bool _forceImmediateRender = false;
 
     public MainLoop()
     {
@@ -28,172 +25,116 @@ public class MainLoop
 
     public async Task Run()
     {
-        Console.Title = "Spectre.Console Clock & Timers";
+        Console.Title = "AlarmSharp - Simple Clock & Timer";
         Console.CursorVisible = false;
-        
-        // Set console buffer to prevent scrolling
-        try
-        {
-            Console.SetBufferSize(Console.WindowWidth, Console.WindowHeight);
-        }
-        catch { }
 
         while (!_shouldExit)
         {
-            _renderCts = new CancellationTokenSource();
-            
             try
             {
-                await AnsiConsole.Live(new Text("Initializing..."))
-                    .StartAsync(async ctx =>
-                    {
-                        var inputTask = InputLoop(_renderCts.Token, ctx);
-                        var renderTask = RenderLoop(_renderCts.Token, ctx);
-                        
-                        await Task.WhenAny(renderTask, inputTask);
-                    });
-            }
-            catch { }
-            
-            if (_shouldExit)
-            {
-                break;
-            }
-            
-            await Task.Delay(100);
-        }
-        
-        Console.Clear();
-        AnsiConsole.MarkupLine("[green]Goodbye![/]");
-    }
+                // Clear console and render current state
+                Console.Clear();
 
-    private async Task RenderLoop(CancellationToken ct, LiveDisplayContext ctx)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
                 var now = DateTime.Now;
-                
+
                 // Check timers logic
                 _timerManager.CheckTimers(now);
 
-                // Build a lightweight signature to avoid redundant full re-renders
-                var currentTimers = _timerManager.GetSnapshot();
-                string frameSignature;
+                // Render the UI
+                RenderUI(now);
+
+                // Check for user input (non-blocking)
+                if (Console.KeyAvailable)
                 {
-                    var timerSig = string.Join("|", currentTimers.Select(t =>
-                    {
-                        TimeSpan rem;
-                        if (t.State == TimerState.Paused && t.RemainingWhenPaused.HasValue)
-                            rem = t.RemainingWhenPaused.Value;
-                        else if (t.State == TimerState.Completed)
-                            rem = TimeSpan.Zero;
-                        else
-                            rem = t.TargetTime - now;
-                        if (rem.TotalSeconds < 0) rem = TimeSpan.Zero;
-                        var secs = (int)Math.Floor(rem.TotalSeconds);
-                        return $"{t.Id}:{secs}:{(int)t.State}:{(t.Loop ? 1 : 0)}";
-                    }));
-                    frameSignature = $"{now:HH:mm:ss}|{timerSig}";
+                    await HandleInput();
                 }
 
-                if (!string.Equals(_lastFrameSignature, frameSignature, StringComparison.Ordinal))
+                // If a dialog was just shown, re-render immediately
+                if (_forceImmediateRender)
                 {
-                    var root = GetMainLayout(now);
-                    ctx.UpdateTarget(root);
-                    _lastFrameSignature = frameSignature;
-                }
-
-                var delay = Math.Max(50, 1000 - DateTime.Now.Millisecond);
-                await Task.Delay(delay, ct);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch
-            {
-                // Ignore render errors
-            }
-        }
-    }
-
-    private async Task InputLoop(CancellationToken ct, LiveDisplayContext ctx)
-    {
-        while (!ct.IsCancellationRequested)
-        {
-            try
-            {
-                await Task.Delay(100, ct);
-                
-                if (!Console.KeyAvailable)
+                    _forceImmediateRender = false;
                     continue;
+                }
 
-                var key = Console.ReadKey(true);
-                
-                if (key.Key == ConsoleKey.A)
-                {
-                    _renderCts?.Cancel();
-                    await _timerManager.AddTimerDialog();
-                    // Flush any buffered repeat keys to avoid rapid restarts/flicker
-                    while (Console.KeyAvailable) Console.ReadKey(true);
-                    _renderCts = new CancellationTokenSource();
-                    return; // Restart the render loop
-                }
-                else if (key.Key == ConsoleKey.R)
-                {
-                    _renderCts?.Cancel();
-                    _timerManager.RemoveTimerDialog();
-                    while (Console.KeyAvailable) Console.ReadKey(true);
-                    _renderCts = new CancellationTokenSource();
-                    return;
-                }
-                else if (key.Key == ConsoleKey.P)
-                {
-                    _renderCts?.Cancel();
-                    _timerManager.TogglePauseTimerDialog();
-                    while (Console.KeyAvailable) Console.ReadKey(true);
-                    _renderCts = new CancellationTokenSource();
-                    return;
-                }
-                else if (key.Key == ConsoleKey.Q || key.Key == ConsoleKey.Escape)
-                {
-                    _shouldExit = true;
-                    _renderCts?.Cancel();
-                    break;
-                }
+                // Wait before next update (approx 1 second)
+                await Task.Delay(1000 - DateTime.Now.Millisecond);
             }
-            catch (OperationCanceledException)
+            catch (Exception ex)
             {
-                break;
+                // Simple error handling - just continue
+                Console.WriteLine($"Error: {ex.Message}");
+                await Task.Delay(1000);
             }
-            catch
-            {
-                // Ignore input errors
-            }
+        }
+
+        Console.Clear();
+        Console.WriteLine("Goodbye!");
+        Console.CursorVisible = true;
+    }
+
+    private void RenderUI(DateTime currentTime)
+    {
+        try
+        {
+            // Render clock
+            var clockPanel = _clockDisplay.GetClockPanel(currentTime);
+            AnsiConsole.Write(clockPanel);
+
+            // Render timers
+            var timersRenderable = _timerManager.BuildTimersViewport(currentTime);
+            AnsiConsole.Write(timersRenderable);
+
+            // Render help
+            AnsiConsole.WriteLine();
+            var helpText = new Markup("[grey]Press [green]A[/] Add | [yellow]R[/] Remove | [orange1]P[/] Pause/Resume | [red]Q[/] Quit[/]");
+            AnsiConsole.Write(helpText);
+        }
+        catch
+        {
+            // If rendering fails, fall back to simple text
+            Console.WriteLine($"Time: {currentTime:HH:mm:ss}");
+            Console.WriteLine("Timers: (Rendering failed)");
+            Console.WriteLine("Press A=Add, R=Remove, P=Pause/Resume, Q=Quit");
         }
     }
 
-    private IRenderable GetMainLayout(DateTime currentTime)
+    private async Task HandleInput()
     {
-        var clockPanel = _clockDisplay.GetClockPanel(currentTime);
-        var timersRenderable = _timerManager.BuildTimersViewport(currentTime);
+        var key = Console.ReadKey(true);
 
-        // Help text
-        var helpText = new Markup("[grey]Press [green]A[/] Add | [yellow]R[/] Remove | [orange1]P[/] Pause/Resume | [red]Q[/] Quit[/]");
+        switch (key.Key)
+        {
+            case ConsoleKey.A:
+                Console.CursorVisible = true;
+                await _timerManager.AddTimerDialog();
+                Console.CursorVisible = false;
+                _forceImmediateRender = true;
+                break;
 
-        var root = new Layout("Root")
-            .SplitRows(
-                new Layout("Clock").Size(ClockDisplay.Height),
-                new Layout("Timers").Size(TimerManager.SectionHeight),
-                new Layout("Help").Size(HelpSectionHeight)
-            );
+            case ConsoleKey.R:
+                Console.CursorVisible = true;
+                _timerManager.RemoveTimerDialog();
+                Console.CursorVisible = false;
+                _forceImmediateRender = true;
+                break;
 
-        root["Clock"].Update(clockPanel);
-        root["Timers"].Update(timersRenderable);
-        root["Help"].Update(helpText);
+            case ConsoleKey.P:
+                Console.CursorVisible = true;
+                _timerManager.TogglePauseTimerDialog();
+                Console.CursorVisible = false;
+                _forceImmediateRender = true;
+                break;
 
-        return root;
+            case ConsoleKey.Q:
+            case ConsoleKey.Escape:
+                _shouldExit = true;
+                break;
+        }
+
+        // Clear any additional buffered keys
+        while (Console.KeyAvailable)
+        {
+            Console.ReadKey(true);
+        }
     }
 }
