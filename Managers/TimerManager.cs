@@ -11,80 +11,84 @@ namespace AlarmSharp.Managers;
 
 public class TimerManager
 {
-    private readonly List<TimerInfo> _timers = new();
-    private readonly object _timersLock = new();
+    private TimerInfo? _currentTimer = null;
+    private readonly object _timerLock = new();
     public static readonly int SectionHeight = 12; // fixed timers viewport height
 
     public List<TimerInfo> GetSnapshot()
     {
-        lock (_timersLock)
+        lock (_timerLock)
         {
-            return new List<TimerInfo>(_timers);
+            if (_currentTimer == null)
+                return new List<TimerInfo>();
+            return new List<TimerInfo> { _currentTimer };
         }
     }
 
     public void CheckTimers(DateTime now)
     {
-        List<TimerInfo> currentTimers;
-        lock (_timersLock)
+        TimerInfo? currentTimer;
+        lock (_timerLock)
         {
-            currentTimers = new List<TimerInfo>(_timers);
+            currentTimer = _currentTimer;
         }
 
-        foreach (var timer in currentTimers.Where(t => t.State == TimerState.Running))
+        if (currentTimer == null || currentTimer.State != TimerState.Running)
+            return;
+
+        if (now >= currentTimer.TargetTime)
         {
-            if (now >= timer.TargetTime)
+            lock (_timerLock)
             {
-                lock (_timersLock)
-                {
-                    timer.State = TimerState.Completed;
-                }
+                currentTimer.State = TimerState.Completed;
+            }
 
-                Console.WriteLine($"Timer '{timer.Description}' has completed!");
+            Console.WriteLine($"Timer '{currentTimer.Description}' has completed!");
 
-                if (OperatingSystem.IsWindows())
+            if (OperatingSystem.IsWindows())
+            {
+                _ = Task.Run(() =>
                 {
-                    _ = Task.Run(() =>
+                    try
                     {
-                        try
-                        {
-                            Console.Beep(800, 300);
-                            Console.Beep(1000, 300);
-                            Console.Beep(800, 300);
-                        }
-                        catch { }
-                    });
-                }
-
-                // Handle looping
-                if (timer.Loop)
-                {
-                    lock (_timersLock)
-                    {
-                        if (timer.Mode == TimerMode.Duration)
-                        {
-                            timer.TargetTime = DateTime.Now.Add(timer.OriginalDuration);
-                        }
-                        else
-                        {
-                            timer.TargetTime = timer.TargetTime.AddDays(1);
-                        }
-                        timer.State = TimerState.Running;
+                        Console.Beep(800, 300);
+                        Console.Beep(1000, 300);
+                        Console.Beep(800, 300);
                     }
-                }
-                else
+                    catch { }
+                });
+            }
+
+            // Handle looping
+            if (currentTimer.Loop)
+            {
+                lock (_timerLock)
                 {
-                    // Remove completed non-looping timers after 3 seconds
-                    var timerToRemove = timer;
-                    _ = Task.Run(async () =>
+                    if (currentTimer.Mode == TimerMode.Duration)
                     {
-                        await Task.Delay(3000);
-                        lock (_timersLock)
-                        {
-                            _timers.Remove(timerToRemove);
-                        }
-                    });
+                        currentTimer.TargetTime = DateTime.Now.Add(currentTimer.OriginalDuration);
+                    }
+                    else
+                    {
+                        currentTimer.TargetTime = currentTimer.TargetTime.AddDays(1);
+                    }
+                    currentTimer.State = TimerState.Running;
                 }
+            }
+            else
+            {
+                // Remove completed non-looping timers after 3 seconds
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(3000);
+                    lock (_timerLock)
+                    {
+                        if (_currentTimer == currentTimer)
+                        {
+                            _currentTimer = null;
+                        }
+                    }
+                });
             }
         }
     }
@@ -93,7 +97,24 @@ public class TimerManager
     {
         var previousCursorVisible = Console.CursorVisible;
         Console.CursorVisible = true;
-        
+
+        // Check if timer already exists
+        bool hasExistingTimer = false;
+        lock (_timerLock)
+        {
+            hasExistingTimer = _currentTimer != null;
+        }
+
+        if (hasExistingTimer)
+        {
+            var replace = AnsiConsole.Confirm("[yellow]A timer already exists. Replace it?[/]", false);
+            if (!replace)
+            {
+                Console.CursorVisible = previousCursorVisible;
+                return;
+            }
+        }
+
         var mode = AnsiConsole.Prompt(
             new SelectionPrompt<string>()
                 .Title("[green]Timer mode:[/]")
@@ -175,18 +196,18 @@ public class TimerManager
             description = $"{customName} ({description})";
         }
 
-        lock (_timersLock)
+        lock (_timerLock)
         {
-            _timers.Add(new TimerInfo
+            _currentTimer = new TimerInfo
             {
                 Description = description,
                 TargetTime = targetTime,
                 OriginalDuration = originalDuration ?? TimeSpan.Zero,
                 Mode = timerMode,
                 Loop = loop
-            });
+            };
         }
-        
+
         Console.CursorVisible = previousCursorVisible;
     }
 
@@ -194,39 +215,30 @@ public class TimerManager
     {
         var previousCursorVisible = Console.CursorVisible;
         Console.CursorVisible = true;
-        
-        lock (_timersLock)
+
+        lock (_timerLock)
         {
-            if (_timers.Count == 0)
+            if (_currentTimer == null)
             {
-                AnsiConsole.MarkupLine("[red]No timers![/]");
+                AnsiConsole.MarkupLine("[red]No timer![/]");
                 Thread.Sleep(1000);
                 Console.CursorVisible = previousCursorVisible;
                 return;
             }
-
-            var choices = _timers.Select(t => $"[{t.Id}] {t.Description}").ToList();
-            choices.Add("Cancel");
-
-            var choice = AnsiConsole.Prompt(
-                new SelectionPrompt<string>()
-                    .Title("[red]Remove which timer?[/]")
-                    .AddChoices(choices));
-
-            if (choice == "Cancel")
-            {
-                Console.CursorVisible = previousCursorVisible;
-                return;
-            }
-
-            var id = choice.Split(']')[0].TrimStart('[');
-            var timer = _timers.FirstOrDefault(t => t.Id == id);
-            if (timer != null)
-            {
-                _timers.Remove(timer);
-            }
         }
-        
+
+        var confirm = AnsiConsole.Confirm($"[red]Remove timer '{_currentTimer.Description}'?[/]", false);
+        if (!confirm)
+        {
+            Console.CursorVisible = previousCursorVisible;
+            return;
+        }
+
+        lock (_timerLock)
+        {
+            _currentTimer = null;
+        }
+
         Console.CursorVisible = previousCursorVisible;
     }
 
@@ -234,71 +246,54 @@ public class TimerManager
     {
         var previousCursorVisible = Console.CursorVisible;
         Console.CursorVisible = true;
-        
-        lock (_timersLock)
+
+        lock (_timerLock)
         {
-            if (_timers.Count == 0)
+            if (_currentTimer == null)
             {
-                AnsiConsole.MarkupLine("[red]No timers![/]");
+                AnsiConsole.MarkupLine("[red]No timer![/]");
                 Thread.Sleep(1000);
                 Console.CursorVisible = previousCursorVisible;
                 return;
             }
 
-            var choices = _timers.Select(t => $"[{t.Id}] {t.Description} ({t.State})").ToList();
-            choices.Add("Cancel");
-
-            var choice = AnsiConsole.Prompt(
-                new SelectionPrompt<string>()
-                    .Title("[yellow]Toggle pause for which timer?[/]")
-                    .AddChoices(choices));
-
-            if (choice == "Cancel")
+            if (_currentTimer.State == TimerState.Running)
             {
-                Console.CursorVisible = previousCursorVisible;
-                return;
+                _currentTimer.State = TimerState.Paused;
+                _currentTimer.PausedAt = DateTime.Now;
+                _currentTimer.RemainingWhenPaused = _currentTimer.TargetTime - DateTime.Now;
             }
-
-            var id = choice.Split(']')[0].TrimStart('[');
-            var timer = _timers.FirstOrDefault(t => t.Id == id);
-            if (timer != null)
+            else if (_currentTimer.State == TimerState.Paused)
             {
-                if (timer.State == TimerState.Running)
+                _currentTimer.State = TimerState.Running;
+                if (_currentTimer.RemainingWhenPaused.HasValue)
                 {
-                    timer.State = TimerState.Paused;
-                    timer.PausedAt = DateTime.Now;
-                    timer.RemainingWhenPaused = timer.TargetTime - DateTime.Now;
+                    _currentTimer.TargetTime = DateTime.Now.Add(_currentTimer.RemainingWhenPaused.Value);
                 }
-                else if (timer.State == TimerState.Paused)
-                {
-                    timer.State = TimerState.Running;
-                    if (timer.RemainingWhenPaused.HasValue)
-                    {
-                        timer.TargetTime = DateTime.Now.Add(timer.RemainingWhenPaused.Value);
-                    }
-                    timer.PausedAt = null;
-                    timer.RemainingWhenPaused = null;
-                }
+                _currentTimer.PausedAt = null;
+                _currentTimer.RemainingWhenPaused = null;
+            }
+            else if (_currentTimer.State == TimerState.Completed)
+            {
+                AnsiConsole.MarkupLine("[red]Cannot pause/resume a completed timer![/]");
+                Thread.Sleep(1000);
             }
         }
-        
+
         Console.CursorVisible = previousCursorVisible;
     }
 
     public IRenderable BuildTimersViewport(DateTime currentTime)
     {
-        List<TimerInfo> currentTimers;
-        lock (_timersLock)
+        TimerInfo? currentTimer;
+        lock (_timerLock)
         {
-            currentTimers = new List<TimerInfo>(_timers);
+            currentTimer = _currentTimer;
         }
 
-        // Reserve 2 lines for panel borders and 1 line for header inside the grid
-        var maxRows = Math.Max(0, SectionHeight - 3);
-
-        if (currentTimers.Count == 0)
+        if (currentTimer == null)
         {
-            return new Panel(new Text("No active timers.", new Style(Color.Grey)).Centered())
+            return new Panel(new Text("No active timer.", new Style(Color.Grey)).Centered())
                 .Border(BoxBorder.Rounded)
                 .BorderColor(Color.Grey)
                 .Expand();
@@ -323,18 +318,8 @@ public class TimerManager
             new Text("Description", new Style(Color.Blue)) { Overflow = Overflow.Ellipsis }
         );
 
-        var rowsToShow = currentTimers.Take(maxRows).ToList();
-        foreach (var t in rowsToShow)
-        {
-            var row = GetTimerRow(t, currentTime);
-            grid.AddRow(row);
-        }
-
-        var remaining = currentTimers.Count - rowsToShow.Count;
-        if (remaining > 0)
-        {
-            grid.AddRow(new Text($"(+{remaining} more)", new Style(Color.Grey)) { Overflow = Overflow.Ellipsis }, new Text(""), new Text(""), new Text(""));
-        }
+        var row = GetTimerRow(currentTimer, currentTime);
+        grid.AddRow(row);
 
         return new Panel(grid).Border(BoxBorder.Rounded).BorderColor(Color.Grey).Expand();
     }
