@@ -2,7 +2,7 @@ using System;
 using Spectre.Console;
 using Spectre.Console.Rendering;
 
-namespace AlarmRs.UI;
+namespace AlarmSharp.UI;
 
 public class ClockDisplay
 {

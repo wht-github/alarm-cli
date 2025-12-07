@@ -1,6 +1,6 @@
 using System;
 
-namespace AlarmRs.Models;
+namespace AlarmSharp.Models;
 
 public enum TimerMode
 {

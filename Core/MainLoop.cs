@@ -4,11 +4,11 @@ using System.Linq;
 using System.Threading.Tasks;
 using Spectre.Console;
 using Spectre.Console.Rendering;
-using AlarmRs.UI;
-using AlarmRs.Managers;
-using AlarmRs.Models;
+using AlarmSharp.UI;
+using AlarmSharp.Managers;
+using AlarmSharp.Models;
 
-namespace AlarmRs.Core;
+namespace AlarmSharp.Core;
 
 public class MainLoop
 {
@@ -38,23 +38,22 @@ public class MainLoop
                 var now = DateTime.Now;
 
                 // Check timers logic
-                _timerManager.CheckTimers(now);
 
                 // Render the UI
                 RenderUI(now);
 
                 // Check for user input (non-blocking)
-                if (Console.KeyAvailable)
-                {
-                    await HandleInput();
-                }
+                // if (Console.KeyAvailable)
+                // {
+                //     await HandleInput();
+                // }
 
                 // If a dialog was just shown, re-render immediately
-                if (_forceImmediateRender)
-                {
-                    _forceImmediateRender = false;
-                    continue;
-                }
+                // if (_forceImmediateRender)
+                // {
+                //     _forceImmediateRender = false;
+                //     continue;
+                // }
 
                 // Wait before next update (approx 1 second)
                 await Task.Delay(1000 - DateTime.Now.Millisecond);
@@ -81,8 +80,8 @@ public class MainLoop
             AnsiConsole.Write(clockPanel);
 
             // Render timers
-            var timersRenderable = _timerManager.BuildTimersViewport(currentTime);
-            AnsiConsole.Write(timersRenderable);
+            // var timersRenderable = _timerManager.BuildTimersViewport(currentTime);
+            // AnsiConsole.Write(timersRenderable);
 
             // Render help
             AnsiConsole.WriteLine();

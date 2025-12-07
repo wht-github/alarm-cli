@@ -1,7 +1,7 @@
 using System.Threading.Tasks;
-using AlarmRs.Core;
+using AlarmSharp.Core;
 
-namespace AlarmRs;
+namespace AlarmSharp;
 
 class Program
 {

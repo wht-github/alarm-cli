@@ -5,9 +5,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Spectre.Console;
 using Spectre.Console.Rendering;
-using AlarmRs.Models;
+using AlarmSharp.Models;
 
-namespace AlarmRs.Managers;
+namespace AlarmSharp.Managers;
 
 public class TimerManager
 {
