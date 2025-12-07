@@ -6,27 +6,20 @@ namespace AlarmSharp.UI;
 
 public class ClockDisplay
 {
-    public static readonly int Height = 10; // approx figlet + date + borders
+    public static readonly int Height = 10; // approx figlet + borders (date in header)
 
     public Panel GetClockPanel(DateTime currentTime)
     {
         var timeStr = currentTime.ToString("HH:mm:ss");
         var dateStr = currentTime.ToString("yyyy-MM-dd dddd");
+        var timeZoneOffset = currentTime.ToString("zzz");
 
         var timeFiglet = new FigletText(timeStr)
             .Color(Color.Green);
 
-        var dateText = new Text(dateStr, new Style(Color.Blue, decoration: Decoration.Bold))
-            .Centered();
-
-        var clockContent = new Rows(
-            timeFiglet,
-            dateText
-        );
-
-        return new Panel(clockContent)
+        return new Panel(timeFiglet)
             .Border(BoxBorder.Rounded)
-            .Header("[yellow]Current Time[/]")
+            .Header($"[yellow]{dateStr} (UTC{timeZoneOffset})[/]")
             .BorderColor(Color.Teal)
             .Expand();
     }
