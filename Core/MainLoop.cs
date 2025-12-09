@@ -10,17 +10,25 @@ using AlarmSharp.Models;
 
 namespace AlarmSharp.Core;
 
+
 public class MainLoop
 {
     private readonly ClockDisplay _clockDisplay;
     private readonly TimerManager _timerManager;
-    private bool _shouldExit = false;
-    private bool _forceImmediateRender = false;
+    private readonly NotificationManager _notificationManager;
+    private enum UserAction { None, Add, Delete, Quit }
+    private UserAction _nextAction = UserAction.None;
 
     public MainLoop()
     {
         _clockDisplay = new ClockDisplay();
         _timerManager = new TimerManager();
+        _notificationManager = new NotificationManager();
+        
+        // Add some sample timers for demonstration
+        _timerManager.AddCountdown("Tea Timer", TimeSpan.FromSeconds(10), false);
+        _timerManager.AddCountdown("Work Loop", TimeSpan.FromSeconds(30), true);
+        _timerManager.AddScheduled("Meeting", DateTime.Now.AddMinutes(1));
     }
 
     public async Task Run()
@@ -28,117 +36,169 @@ public class MainLoop
         Console.Title = "AlarmSharp - Simple Clock & Timer";
         Console.CursorVisible = false;
 
-        while (!_shouldExit)
+        while (_nextAction != UserAction.Quit)
         {
-            try
+            await RunLiveLoop();
+
+            switch (_nextAction)
             {
-                // Clear console and render current state
-                Console.Clear();
+                case UserAction.Add:
+                    AddTimer();
+                    break;
+                case UserAction.Delete:
+                    DeleteTimer();
+                    break;
+            }
 
-                var now = DateTime.Now;
+            if (_nextAction != UserAction.Quit)
+            {
+                _nextAction = UserAction.None;
+            }
+        }
+    }
 
-                // Check timers logic
-                _timerManager.CheckTimers(now);
+    private async Task RunLiveLoop()
+    {
+        var layout = new Layout("root")
+            .SplitRows(
+                new Layout("clock"),
+                new Layout("timers"),
+                new Layout("help").Size(3)
+            );
 
-                // Render the UI
-                RenderUI(now);
+        await AnsiConsole.Live(layout).StartAsync(async ctx =>
+        {
+            while (_nextAction == UserAction.None)
+            {
+                var currentTime = DateTime.Now;
+                
+                // Update timers
+                var triggered = _timerManager.Update(currentTime);
+                foreach (var timer in triggered)
+                {
+                    _notificationManager.ShowToast("Timer Expired", timer.Message);
+                    // Also play a beep as a fallback/reinforcement
+                    Console.Beep(); 
+                }
 
-                // Check for user input (non-blocking)
+                var clockPanel = _clockDisplay.GetClockPanel(currentTime);
+                layout["clock"].Update(clockPanel);
+
+                var timersTable = GetTimersTable(currentTime);
+                layout["timers"].Update(new Panel(timersTable).Header("Timers").Expand());
+
+                layout["help"].Update(new Panel(new Markup("[bold]A[/]: Add Timer  [bold]D[/]: Delete Timer  [bold]Q[/]: Quit")).Border(BoxBorder.None));
+
+                ctx.UpdateTarget(layout);
+
                 if (Console.KeyAvailable)
                 {
-                    await HandleInput();
+                    var key = Console.ReadKey(true).Key;
+                    switch (key)
+                    {
+                        case ConsoleKey.A: _nextAction = UserAction.Add; break;
+                        case ConsoleKey.D: _nextAction = UserAction.Delete; break;
+                        case ConsoleKey.Q: _nextAction = UserAction.Quit; break;
+                    }
                 }
 
-                // If a dialog was just shown, re-render immediately
-                if (_forceImmediateRender)
-                {
-                    _forceImmediateRender = false;
-                    continue;
-                }
-
-                // Wait before next update (approx 1 second)
-                await Task.Delay(1000 - DateTime.Now.Millisecond);
+                await Task.Delay(100);
             }
-            catch (Exception ex)
-            {
-                // Simple error handling - just continue
-                Console.WriteLine($"Error: {ex.Message}");
-                await Task.Delay(1000);
-            }
-        }
+        });
+    }
 
+    private void AddTimer()
+    {
         Console.Clear();
-        Console.WriteLine("Goodbye!");
-        Console.CursorVisible = true;
+        AnsiConsole.MarkupLine("[yellow]Add New Timer[/]");
+        
+        var message = AnsiConsole.Ask<string>("Message:");
+        var type = AnsiConsole.Prompt(
+            new SelectionPrompt<TimerType>()
+                .Title("Select Timer Type")
+                .AddChoices(TimerType.Countdown, TimerType.Scheduled));
+
+        if (type == TimerType.Countdown)
+        {
+            var durationStr = AnsiConsole.Ask<string>("Duration (e.g. 10m, 1h, 00:05:00):");
+            var duration = ParseDuration(durationStr);
+            if (duration == TimeSpan.Zero)
+            {
+                AnsiConsole.MarkupLine("[red]Invalid duration.[/]");
+                AnsiConsole.Ask<string>("Press Enter to continue...");
+                return;
+            }
+            
+            var isLooping = AnsiConsole.Confirm("Looping?");
+            _timerManager.AddCountdown(message, duration, isLooping);
+        }
+        else
+        {
+            var timeStr = AnsiConsole.Ask<string>("Time (HH:mm):");
+            if (TimeSpan.TryParse(timeStr, out var time))
+            {
+                var now = DateTime.Now;
+                var scheduledTime = now.Date.Add(time);
+                if (scheduledTime <= now)
+                {
+                    scheduledTime = scheduledTime.AddDays(1);
+                }
+                _timerManager.AddScheduled(message, scheduledTime);
+            }
+            else
+            {
+                AnsiConsole.MarkupLine("[red]Invalid time format.[/]");
+                AnsiConsole.Ask<string>("Press Enter to continue...");
+            }
+        }
     }
 
-    private void RenderUI(DateTime currentTime)
+    private void DeleteTimer()
     {
-        try
+        Console.Clear();
+        if (!_timerManager.Timers.Any())
         {
-            // Render clock
-            var clockPanel = _clockDisplay.GetClockPanel(currentTime);
-            AnsiConsole.Write(clockPanel);
-
-            // Render timers
-            AnsiConsole.WriteLine();
-            var timersRenderable = _timerManager.BuildTimersViewport(currentTime);
-            AnsiConsole.Write(timersRenderable);
-
-            // Render help
-            AnsiConsole.WriteLine();
-            var helpText = new Markup("[grey]Press [green]A[/] Add | [yellow]R[/] Remove | [orange1]P[/] Pause/Resume | [red]Q[/] Quit[/]");
-            AnsiConsole.Write(helpText);
+            AnsiConsole.MarkupLine("[yellow]No timers to delete.[/]");
+            AnsiConsole.Ask<string>("Press Enter to continue...");
+            return;
         }
-        catch
-        {
-            // If rendering fails, fall back to simple text
-            var dateStr = currentTime.ToString("yyyy-MM-dd dddd");
-            var timeZoneOffset = currentTime.ToString("zzz");
-            Console.WriteLine($"Time: {currentTime:HH:mm:ss}");
-            Console.WriteLine($"Date: {dateStr} (UTC{timeZoneOffset})");
-            Console.WriteLine("Timers: (Rendering failed)");
-            Console.WriteLine("Press A=Add, R=Remove, P=Pause/Resume, Q=Quit");
-        }
+
+        var timer = AnsiConsole.Prompt(
+            new SelectionPrompt<TimerInfo>()
+                .Title("Select Timer to Delete")
+                .PageSize(10)
+                .UseConverter(t => $"{t.Message} ({t.Type})")
+                .AddChoices(_timerManager.Timers));
+
+        _timerManager.DeleteTimer(timer.Id);
     }
 
-    private async Task HandleInput()
+    private TimeSpan ParseDuration(string input)
     {
-        var key = Console.ReadKey(true);
+        if (TimeSpan.TryParse(input, out var ts)) return ts;
+        if (input.EndsWith("m") && int.TryParse(input.TrimEnd('m'), out int m)) return TimeSpan.FromMinutes(m);
+        if (input.EndsWith("s") && int.TryParse(input.TrimEnd('s'), out int s)) return TimeSpan.FromSeconds(s);
+        if (input.EndsWith("h") && int.TryParse(input.TrimEnd('h'), out int h)) return TimeSpan.FromHours(h);
+        return TimeSpan.Zero;
+    }
 
-        switch (key.Key)
+    private Table GetTimersTable(DateTime now)
+    {
+        var table = new Table().Expand();
+        table.AddColumn("Message");
+        table.AddColumn("Type");
+        table.AddColumn("Remaining");
+
+        foreach (var timer in _timerManager.Timers)
         {
-            case ConsoleKey.A:
-                Console.CursorVisible = true;
-                await _timerManager.AddTimerDialog();
-                Console.CursorVisible = false;
-                _forceImmediateRender = true;
-                break;
+            var remaining = timer.GetRemainingTime(now);
+            var remainingStr = remaining.ToString(@"hh\:mm\:ss");
+            var typeStr = timer.Type == TimerType.Countdown 
+                ? (timer.IsLooping ? "Countdown (Loop)" : "Countdown") 
+                : "Scheduled";
 
-            case ConsoleKey.R:
-                Console.CursorVisible = true;
-                _timerManager.RemoveTimerDialog();
-                Console.CursorVisible = false;
-                _forceImmediateRender = true;
-                break;
-
-            case ConsoleKey.P:
-                Console.CursorVisible = true;
-                _timerManager.TogglePauseTimerDialog();
-                Console.CursorVisible = false;
-                _forceImmediateRender = true;
-                break;
-
-            case ConsoleKey.Q:
-            case ConsoleKey.Escape:
-                _shouldExit = true;
-                break;
+            table.AddRow(timer.Message, typeStr, remainingStr);
         }
-
-        // Clear any additional buffered keys
-        while (Console.KeyAvailable)
-        {
-            Console.ReadKey(true);
-        }
+        return table;
     }
 }
