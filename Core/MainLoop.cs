@@ -25,10 +25,12 @@ public class MainLoop
         _timerManager = new TimerManager();
         _notificationManager = new NotificationManager();
         
+#if DEBUG
         // Add some sample timers for demonstration
         _timerManager.AddCountdown("Tea Timer", TimeSpan.FromSeconds(10), false);
         _timerManager.AddCountdown("Work Loop", TimeSpan.FromSeconds(30), true);
         _timerManager.AddScheduled("Meeting", DateTime.Now.AddMinutes(1));
+#endif
     }
 
     public async Task Run()
